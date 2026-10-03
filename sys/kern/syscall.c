@@ -124,7 +124,22 @@ Syscall_Spawn(uint64_t user_path, uint64_t user_argv)
 	return SYSCALL_PACK(ENOMEM, 0);
     }
 
-    /* XXXFILLMEIN: Load the ELF headers into the page. */
+    /* Load the ELF headers into the page. */
+    file = VFS_Lookup(path);
+    if (file == NULL) {
+        PAlloc_Release(pg);
+        PAlloc_Release(arg);
+        return SYSCALL_PACK(ENOENT, 0);
+    }
+
+    status = VFS_Open(file);
+    if (status < 0) {
+        PAlloc_Release(pg);
+        PAlloc_Release(arg);
+        return SYSCALL_PACK(EIO, 0);
+    }
+
+    VFS_Read(file, pg, 0, 1024); // Read first 1024 bytes
 
     if (!Loader_CheckHeader(pg)) {
 	VFS_Close(file);
@@ -155,7 +170,29 @@ Syscall_Spawn(uint64_t user_path, uint64_t user_argv)
     argstart = (char *)DMPA2VA(PMap_Translate(thr->space, MEM_USERSPACE_STKTOP - PGSIZE));
     uintptr_t offset = sizeof(uintptr_t)*8;
 
-    /* XXXFILLMEIN: Export the argument array out to the new application. */
+    /* Export the argument array out to the new application. */
+    char **in_argv = (char **)arg + 1;
+    uintptr_t *out_argc = (uintptr_t *)argstart;
+    uintptr_t *out_argv = out_argc + 1;
+    char *out_args = (char *)(out_argv + 7);
+
+    int i = 0;
+    while (i < 7 && in_argv[i] != NULL) {
+        strcpy(out_args, in_argv[i]);
+        
+        out_argv[i] = (uintptr_t) (MEM_USERSPACE_STKTOP - PGSIZE + offset);
+        
+        offset += strlen(in_argv[i]) + 1; // include '\0'
+        out_args += strlen(in_argv[i]) + 1; // include '\0'
+        i += 1;
+    }
+
+    // set count
+    *out_argc = i;
+    // if number of items is 7
+    if (i < 7) {
+        out_argv[i] = (uintptr_t) NULL;
+    }
 
     Sched_SetRunnable(thr);
 

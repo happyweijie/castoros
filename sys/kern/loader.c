@@ -169,6 +169,24 @@ Loader_Load(Thread *thr, VNode *vn, void *buf, uint64_t len)
     PMap_AllocMap(as, MEM_USERSPACE_STKBASE, MEM_USERSPACE_STKLEN, PTE_W);
 
     /* XXXFILLMEIN: Load the ELF segments. */
+    // loop over each program header
+    for (i = 0; i < ehdr->e_phnum; i++) {
+        Elf64_Phdr header = phdr[i];
+        if (header.p_type == PT_LOAD) {
+            // load the segment from file
+            LoaderLoadSegment(as, vn, header.p_vaddr, 
+                header.p_offset, header.p_filesz);
+            
+            // zero the remaining bytes.
+            if (header.p_filesz < header.p_memsz) {
+                LoaderZeroSegment(
+                    as, 
+                    header.p_vaddr + header.p_filesz, // start
+                    header.p_memsz - header.p_filesz // length to zero
+                );
+            }
+        }
+    }
 
     /* Save the process entry point (i.e., _start) */
     thr->proc->entrypoint = ehdr->e_entry;
