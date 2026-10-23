@@ -47,7 +47,11 @@ CV_Wait(CV *cv, Mutex *mtx)
 {
     /* Do not go to sleep holding a spinlock! */
     ASSERT(Critical_Level() == 0);
-    /* XXXFILLMEIN */
+    
+    WaitChannel_Lock(&cv->chan);
+    Mutex_Unlock(mtx); // unlock so another thread can update the condition
+    WaitChannel_Sleep(&cv->chan);
+    Mutex_Lock(mtx);
 }
 
 /**
@@ -58,7 +62,7 @@ CV_Wait(CV *cv, Mutex *mtx)
 void
 CV_Signal(CV *cv)
 {
-    /* XXXFILLMEIN */
+   WaitChannel_Wake(&cv->chan);
 }
 
 /**
@@ -69,6 +73,6 @@ CV_Signal(CV *cv)
 void
 CV_Broadcast(CV *cv)
 {
-    /* XXXFILLMEIN */
+    WaitChannel_WakeAll(&cv->chan);
 }
 

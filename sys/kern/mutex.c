@@ -57,7 +57,19 @@ Mutex_Lock(Mutex *mtx)
      */
     ASSERT(Critical_Level() == 0);
 
-    /* XXXFILLMEIN */
+    Spinlock_Lock(&mtx->lock);
+
+    while (mtx->status == MTX_STATUS_LOCKED)
+    {
+        WaitChannel_Lock(&mtx->chan);
+        Spinlock_Unlock(&mtx->lock);
+        WaitChannel_Sleep(&mtx->chan);
+        Spinlock_Lock(&mtx->lock);
+    }
+
+    mtx->status = MTX_STATUS_LOCKED;
+    mtx->owner = Sched_Current(); // set owner to thread calling lock
+    Spinlock_Unlock(&mtx->lock);
 }
 
 /**
@@ -69,8 +81,17 @@ Mutex_Lock(Mutex *mtx)
 int
 Mutex_TryLock(Mutex *mtx)
 {
-    /* XXXFILLMEIN */
+    Spinlock_Lock(&mtx->lock);
 
+    if (mtx->status == MTX_STATUS_LOCKED)
+    {
+        Spinlock_Unlock(&mtx->lock);
+        return EBUSY;
+    }
+
+    mtx->status = MTX_STATUS_LOCKED;
+    mtx->owner = Sched_Current();
+    Spinlock_Unlock(&mtx->lock);
     return 0;
 }
 
@@ -81,9 +102,19 @@ Mutex_TryLock(Mutex *mtx)
  */
 void
 Mutex_Unlock(Mutex *mtx)
-{
-    /* XXXFILLMEIN */
+{   
+    // assert that the caller is the owner (who called lock)
+    ASSERT(mtx->owner == curProc[CPU()]);
 
+    Spinlock_Lock(&mtx->lock);
+
+    mtx->status = MTX_STATUS_UNLOCKED;
+    Thread_Release(mtx->owner); // decrement reference count to owner
+    mtx->owner = NULL;
+
+    WaitChannel_Wake(&mtx->chan);
+
+    Spinlock_Unlock(&mtx->lock);
     return;
 }
 
