@@ -124,9 +124,10 @@ AppendEmpty(void)
 
 ObjID *AddFile(const char *file)
 {
-    int i = 0;
+    int i = 0, j = 0;
     int fd;
     ObjID *id = malloc(sizeof(ObjID));
+    BInd ind = {0};
     BNode node;
 
     memset(id, 0, sizeof(*id));
@@ -138,24 +139,60 @@ ObjID *AddFile(const char *file)
     // Copy file
     fd = open(file, O_RDONLY);
     if (fd < 0) {
-	perror("Cannot open file");
-	exit(1);
+        perror("Cannot open file");
+        exit(1);
     }
-    while (1) {
-	int len = read(fd, tempbuf, blockSize);
-	if (len < 0) {
-	    perror("File read error");
-	    exit(1);
-	}
-	if (len == 0) {
-	    break;
-	}
 
-	node.direct[i].device = 0;
-	node.direct[i].offset = AppendBlock(tempbuf, len);
-	node.size += (uint64_t)len;
-	i += 1;
+    while (1) {
+        int len = read(fd, tempbuf, blockSize);
+        if (len < 0) {
+            perror("File read error");
+            exit(1);
+        }
+        if (len == 0) {
+            break;
+        }
+
+        node.size += (uint64_t)len;
+        ind.direct[j].device = 0;
+        ind.direct[j].offset = AppendBlock(tempbuf, len);
+        j += 1;
+
+        /* the indirect block is full */
+        if (j == O2FS_DIRECT_PTR) { 
+            /* Ensure array of indirect blocks is not full */
+            if (i >= O2FS_INDIRECT_PTR) {
+                fprintf(stderr, "%s: file too large\n", file);
+                exit(1);
+            }
+
+            /* append the indirect block to the disk image */
+            uint64_t offset = AppendBlock(&ind, sizeof(ind));
+
+            /* set node.indirect[i] to the indirect block offset */
+            node.indirect[i].device = 0;
+            node.indirect[i].offset = offset;
+
+            /* clear ‘ind’ with zeros to re-use it for the next indirect block */
+            ind = (BInd){0};
+
+            i += 1;
+            j = 0;
+        }
     }
+    
+    if (j != 0) {
+        /* Ensure array of indirect blocks is not full */
+        if (i >= O2FS_INDIRECT_PTR) {
+            fprintf(stderr, "%s: file too large\n", file);
+            exit(1);
+        }
+
+        /* append that indirect block too */
+        node.indirect[i].device = 0;
+        node.indirect[i].offset = AppendBlock(&ind, sizeof(ind));
+    }
+
     close(fd);
 
     // Construct BNode
@@ -176,46 +213,45 @@ ObjID *AddDirectory()
     ObjID *id = malloc(sizeof(ObjID));
     BNode node;
 
-    while (1)
-    {
-	memset(&entries[entry], 0, sizeof(BDirEntry));
-	tok = GetToken();
-	if (tok == TOKEN_FILE) {
-	    tok = GetToken();
-	    printf("FILE %s\n", tokenString);
-	    strncpy((char *)entries[entry].name, tokenString, MAXNAMELEN);
+    while (1) {
+        memset(&entries[entry], 0, sizeof(BDirEntry));
+        tok = GetToken();
+        if (tok == TOKEN_FILE) {
+            tok = GetToken();
+            printf("FILE %s\n", tokenString);
+            strncpy((char *)entries[entry].name, tokenString, MAXNAMELEN);
 
-	    tok = GetToken();
-	    ObjID *fobj = AddFile(tokenString);
-	    memcpy(&entries[entry].objId, fobj, sizeof(ObjID));
-	    free(fobj);
-	} else if (tok == TOKEN_DIR) {
-	    tok = GetToken();
-	    printf("DIR %s\n", tokenString);
-	    strncpy((char *)entries[entry].name, tokenString, MAXNAMELEN);
-	    ObjID *dobj = AddDirectory();
-	    memcpy(&entries[entry].objId, dobj, sizeof(ObjID));
-	    free(dobj);
-	} else if (tok == TOKEN_END) {
-	    printf("END\n");
-	    break;
-	} else if (tok == TOKEN_EOF) {
-	    printf("Unexpected end of file\n");
-	    exit(1);
-	} else {
-	    printf("Unknown token '%s'\n", tokenString);
-	    exit(1);
-	}
+            tok = GetToken();
+            ObjID *fobj = AddFile(tokenString);
+            memcpy(&entries[entry].objId, fobj, sizeof(ObjID));
+            free(fobj);
+        } else if (tok == TOKEN_DIR) {
+            tok = GetToken();
+            printf("DIR %s\n", tokenString);
+            strncpy((char *)entries[entry].name, tokenString, MAXNAMELEN);
+            ObjID *dobj = AddDirectory();
+            memcpy(&entries[entry].objId, dobj, sizeof(ObjID));
+            free(dobj);
+        } else if (tok == TOKEN_END) {
+            printf("END\n");
+            break;
+        } else if (tok == TOKEN_EOF) {
+            printf("Unexpected end of file\n");
+            exit(1);
+        } else {
+            printf("Unknown token '%s'\n", tokenString);
+            exit(1);
+        }
 
-	memcpy(entries[entry].magic, BDIR_MAGIC, 8);
-	// entries[entry].size ...
-	entries[entry].flags = 0;
-	entries[entry].ctime = (uint64_t)time(NULL);
-	entries[entry].mtime = (uint64_t)time(NULL);
-	strncpy((char *)entries[entry].user, "root", MAXUSERNAMELEN);
-	strncpy((char *)entries[entry].group, "root", MAXUSERNAMELEN);
+        memcpy(entries[entry].magic, BDIR_MAGIC, 8);
+        // entries[entry].size ...
+        entries[entry].flags = 0;
+        entries[entry].ctime = (uint64_t)time(NULL);
+        entries[entry].mtime = (uint64_t)time(NULL);
+        strncpy((char *)entries[entry].user, "root", MAXUSERNAMELEN);
+        strncpy((char *)entries[entry].group, "root", MAXUSERNAMELEN);
 
-	entry++;
+        entry++;
     }
 
     // Write Directory
@@ -232,8 +268,15 @@ ObjID *AddDirectory()
     node.versionMajor = O2FS_VERSION_MAJOR;
     node.versionMinor = O2FS_VERSION_MINOR;
     node.size = size;
-    node.direct[0].device = 0;
-    node.direct[0].offset = offset;
+    // create an indirect block with ind.direct[0] pointing to offset
+    BInd ind = {0};
+    ind.direct[0].device = 0;
+    ind.direct[0].offset = offset;
+    uint64_t ind_off = AppendBlock(&ind, sizeof(ind));
+
+    // point node.indirect[0] at the indirect block
+    node.indirect[0].device = 0;
+    node.indirect[0].offset = ind_off;
     uint64_t nodeoff = AppendBlock(&node, sizeof(node));
 
     memset(id, 0, sizeof(*id));

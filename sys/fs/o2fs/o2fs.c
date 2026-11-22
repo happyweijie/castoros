@@ -264,23 +264,62 @@ O2FSGrowVNode(VNode *vn, uint64_t filesz)
 {
     VFS *vfs = vn->vfs;
     BufCacheEntry *vnEntry = (BufCacheEntry *)vn->fsptr;
+    BufCacheEntry *ient;
     BNode *bn = vnEntry->buffer;
+    int status;
+
+    if (filesz > (vfs->blksize * O2FS_DIRECT_PTR * O2FS_INDIRECT_PTR))
+	    return -EINVAL;
+
     uint64_t blkstart = (bn->size + vfs->blksize - 1) / vfs->blksize;
+    uint64_t blkend = (filesz + vfs->blksize - 1) / vfs->blksize;
+    for (uint64_t b = blkstart;  b < blkend; b++) {
+        size_t i = b / O2FS_DIRECT_PTR; // indirect block index
+        size_t j = b % O2FS_DIRECT_PTR; // direct pointer index
+        
+        if (bn->indirect[i].offset == 0) { // indirect block unallocated
+            // allocate indirect block
+            uint64_t iblk_no = O2FSBAlloc(vfs);
+            if (iblk_no == 0)
+                return -ENOSPC;
 
-    if (filesz > (vfs->blksize * O2FS_DIRECT_PTR))
-	return -EINVAL;
+            // allocate cache entry
+            status = BufCache_Alloc(vn->disk, iblk_no * vfs->blksize, &ient);
+            if (status < 0) 
+                return status;
 
-    for (int i = blkstart; i < ((filesz + vfs->blksize - 1) / vfs->blksize); i++) {
-	if (bn->direct[i].offset != 0)
-		continue;
+            // zero out indirect block
+            memset(ient->buffer, 0, vfs->blksize);
+            BufCache_Write(ient);
 
-	uint64_t blkno = O2FSBAlloc(vfs);
-	if (blkno == 0) {
-		return -ENOSPC;
-	}
+            // attach indirect block to bnode
+            bn->indirect[i].offset = iblk_no * vfs->blksize;
+            BufCache_Write(vnEntry);
+        } else {
+            status = BufCache_Read(vn->disk, bn->indirect[i].offset, &ient);
+            if (status < 0)
+                return status;
+        }
 
-	bn->direct[i].offset = blkno * vfs->blksize;
+        BInd *ind = ient->buffer;
 
+        if (ind->direct[j].offset != 0) { // direct block already allocated
+            BufCache_Release(ient);
+            continue;
+        }
+
+        // allocate direct block
+        uint64_t dblk_no = O2FSBAlloc(vfs);
+        if (dblk_no == 0) {
+            BufCache_Release(ient);
+            return -ENOSPC;
+        }
+
+        // Insert direct block number to indirect block
+        ind->direct[j].offset = dblk_no * vfs->blksize;
+
+        BufCache_Write(ient); // buffer cache entry to disk
+        BufCache_Release(ient);
     }
 
     DLOG(o2fs, "Growing: %d\n", filesz);
@@ -322,20 +361,32 @@ O2FSReleaseVNode(VNode *vn)
     }
 }
 
-int
-O2FSResolveBuf(VNode *vn, uint64_t b, BufCacheEntry **dentp)
+/**
+ * Resolve block number ‘b’ within a file.
+ * Returns 0 on success, with *dentp set to the BufCacheEntry.
+ */
+int O2FSResolveBuf(VNode *vn, uint64_t b, BufCacheEntry **dentp) 
 {
     BufCacheEntry *vnent = (BufCacheEntry *)vn->fsptr;
     BufCacheEntry *dent;
     BNode *bn = vnent->buffer;
     int status;
 
-    status = BufCache_Read(vn->disk, bn->direct[b].offset, &dent);
+    size_t i = b / O2FS_DIRECT_PTR; // indirect block index
+    size_t j = b % O2FS_DIRECT_PTR; // direct pointer index
+
+    BufCacheEntry *ient; // Indirect block bufcache entry
+    status = BufCache_Read(vn->disk, bn->indirect[i].offset, &ient);
     if (status < 0)
         return status;
 
-    *dentp = dent;
+    BInd *ind = ient->buffer; // the indirect block itself
+    status = BufCache_Read(vn->disk, ind->direct[j].offset, &dent);
+    BufCache_Release(ient); // released cached indirect block entry
+    if (status < 0) 
+        return status;
 
+    *dentp = dent;
     return status;
 }
 

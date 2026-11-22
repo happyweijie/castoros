@@ -75,6 +75,7 @@ typedef struct BPtr {
 
 
 #define O2FS_DIRECT_PTR		(64)
+#define O2FS_INDIRECT_PTR   (64)
 
 /*
  * Block Nodes: Contain indirect pointers to pieces of a file
@@ -87,7 +88,7 @@ typedef struct BNode
     uint32_t		flags;
     uint64_t		size;
 
-    BPtr		direct[O2FS_DIRECT_PTR];
+    BPtr            indirect[O2FS_INDIRECT_PTR];
 } BNode;
 
 #define BNODE_MAGIC	"BLOKNODE"
@@ -108,6 +109,11 @@ typedef struct BDirEntry
     uint8_t		padding[104];
     uint8_t		name[MAXNAMELEN+1]; // Null terminated
 } BDirEntry;
+
+
+typedef struct BInd {
+    BPtr direct[O2FS_DIRECT_PTR];
+} BInd;
 
 #define BDIR_MAGIC	"DIRENTRY"
 
